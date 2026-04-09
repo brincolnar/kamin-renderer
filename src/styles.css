@@ -143,6 +143,25 @@ input[type="range"] {
   cursor: pointer;
 }
 
+.paste-panel {
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px dashed rgba(255, 220, 191, 0.3);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.03);
+  color: rgba(246, 239, 230, 0.82);
+  outline: none;
+}
+
+.paste-panel:focus {
+  border-color: rgba(255, 208, 164, 0.9);
+}
+
+.paste-panel span {
+  font-size: 0.92rem;
+}
+
 .generate-button:disabled {
   cursor: not-allowed;
   opacity: 0.65;
@@ -231,6 +250,23 @@ input[type="range"] {
   gap: 6px;
   text-align: center;
   color: rgba(246, 239, 230, 0.75);
+}
+
+.reference-preview {
+  margin-top: 18px;
+}
+
+.reference-image-shell {
+  overflow: hidden;
+  margin-top: 14px;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.reference-image-shell img {
+  display: block;
+  width: 100%;
+  height: auto;
 }
 
 @media (max-width: 960px) {

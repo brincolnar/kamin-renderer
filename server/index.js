@@ -2,25 +2,40 @@ import "dotenv/config";
 import cors from "cors";
 import express from "express";
 import multer from "multer";
+import path from "path";
+import { fileURLToPath } from "url";
 
 const app = express();
 const upload = multer({ storage: multer.memoryStorage() });
 const port = process.env.PORT || 3001;
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const distPath = path.resolve(__dirname, "../dist");
 
 app.use(cors());
 
-function chooseSize(width, height) {
-  const aspect = width / height;
+function fileToInlinePart(file) {
+  return {
+    inline_data: {
+      mime_type: file.mimetype || "image/png",
+      data: file.buffer.toString("base64"),
+    },
+  };
+}
 
-  if (aspect > 1.2) {
-    return "1536x1024";
+function extractImageDataUrlFromGemini(payload) {
+  const parts = (payload?.candidates || []).flatMap((candidate) => candidate?.content?.parts || []);
+
+  for (const part of parts) {
+    const inlineData = part?.inlineData || part?.inline_data;
+    if (!inlineData?.data) {
+      continue;
+    }
+
+    return `data:${inlineData.mimeType || inlineData.mime_type || "image/png"};base64,${inlineData.data}`;
   }
 
-  if (aspect < 0.8) {
-    return "1024x1536";
-  }
-
-  return "1024x1024";
+  return null;
 }
 
 app.get("/api/health", (_request, response) => {
@@ -32,18 +47,20 @@ app.post(
   upload.fields([
     { name: "roomImage", maxCount: 1 },
     { name: "maskImage", maxCount: 1 },
+    { name: "fireplaceReferenceImage", maxCount: 1 },
   ]),
   async (request, response) => {
     try {
-      if (!process.env.OPENAI_API_KEY) {
+      if (!process.env.GEMINI_API_KEY) {
         response.status(500).json({
-          error: "Missing OPENAI_API_KEY. Add it to your environment before rendering.",
+          error: "Missing GEMINI_API_KEY. Add it to your environment before rendering.",
         });
         return;
       }
 
       const roomImage = request.files?.roomImage?.[0];
       const maskImage = request.files?.maskImage?.[0];
+      const fireplaceReferenceImage = request.files?.fireplaceReferenceImage?.[0];
       const fireplacePrompt = request.body.fireplacePrompt;
 
       if (!roomImage || !maskImage || !fireplacePrompt) {
@@ -53,59 +70,66 @@ app.post(
         return;
       }
 
-      const prompt = fireplacePrompt;
+      const geminiModel = process.env.GEMINI_IMAGE_MODEL || "gemini-3.1-flash-image-preview";
+      const prompt = [
+        fireplacePrompt.trim(),
+        "Edit the ROOM image by placing a realistic fireplace only in the transparent area of the MASK image.",
+        "Keep everything outside the transparent masked area unchanged.",
+        fireplaceReferenceImage
+          ? "Use the REFERENCE image as style and design guidance for the fireplace."
+          : "Choose a tasteful fireplace style that matches the room.",
+        "Return one photorealistic final image.",
+      ].join(" ");
 
-      const formData = new FormData();
-      const roomFile = new File([roomImage.buffer], roomImage.originalname, {
-        type: roomImage.mimetype,
-      });
-      const maskFile = new File([maskImage.buffer], maskImage.originalname, {
-        type: maskImage.mimetype,
-      });
+      const requestBody = {
+        contents: [
+          {
+            role: "user",
+            parts: [
+              { text: prompt },
+              { text: "ROOM image:" },
+              fileToInlinePart(roomImage),
+              { text: "MASK image (transparent area marks the edit region):" },
+              fileToInlinePart(maskImage),
+              ...(fireplaceReferenceImage
+                ? [{ text: "REFERENCE fireplace image:" }, fileToInlinePart(fireplaceReferenceImage)]
+                : []),
+            ],
+          },
+        ],
+        generationConfig: {
+          responseModalities: ["TEXT", "IMAGE"],
+        },
+      };
 
-      formData.append("model", process.env.OPENAI_IMAGE_MODEL || "chatgpt-image-latest");
-      formData.append("image[]", roomFile);
-      formData.append("mask", maskFile);
-      formData.append("prompt", prompt);
-      formData.append("input_fidelity", "high");
-      formData.append("output_format", "png");
-      formData.append(
-        "size",
-        chooseSize(
-          Number.parseInt(request.body.imageWidth, 10) || 4,
-          Number.parseInt(request.body.imageHeight, 10) || 3,
-        ),
+      const geminiResponse = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${encodeURIComponent(process.env.GEMINI_API_KEY)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(requestBody),
+        },
       );
 
-      const openAiResponse = await fetch("https://api.openai.com/v1/images/edits", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
-        },
-        body: formData,
-      });
+      const payload = await geminiResponse.json();
 
-      const payload = await openAiResponse.json();
-
-      if (!openAiResponse.ok) {
-        response.status(openAiResponse.status).json({
-          error: payload.error?.message ?? "OpenAI image edit failed.",
+      if (!geminiResponse.ok) {
+        response.status(geminiResponse.status).json({
+          error: payload.error?.message ?? "Gemini image edit failed.",
         });
         return;
       }
 
-      const imageBase64 = payload.data?.[0]?.b64_json;
-      const imageUrl = payload.data?.[0]?.url;
-
-      if (!imageBase64 && !imageUrl) {
+      const imageDataUrl = extractImageDataUrlFromGemini(payload);
+      if (!imageDataUrl) {
         response.status(502).json({
-          error: "OpenAI did not return an edited image.",
+          error: "Gemini did not return an edited image.",
         });
         return;
       }
 
       response.json({
-        imageUrl: imageBase64 ? `data:image/png;base64,${imageBase64}` : imageUrl,
+        imageUrl: imageDataUrl,
       });
     } catch (error) {
       response.status(500).json({
@@ -115,6 +139,17 @@ app.post(
   },
 );
 
-app.listen(port, () => {
-  console.log(`Fireplace renderer server listening on http://localhost:${port}`);
+app.use(express.static(distPath));
+
+app.get("*", (request, response, next) => {
+  if (request.path.startsWith("/api/")) {
+    next();
+    return;
+  }
+
+  response.sendFile(path.join(distPath, "index.html"));
+});
+
+app.listen(port, "0.0.0.0", () => {
+  console.log(`Fireplace renderer server listening on http://0.0.0.0:${port}`);
 });

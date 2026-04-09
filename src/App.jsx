@@ -132,6 +132,8 @@ function downloadBlob(blob, filename) {
 export default function App() {
   const [roomFile, setRoomFile] = useState(null);
   const [roomUrl, setRoomUrl] = useState("");
+  const [fireplaceReferenceFile, setFireplaceReferenceFile] = useState(null);
+  const [fireplaceReferenceUrl, setFireplaceReferenceUrl] = useState("");
   const [maskStrokes, setMaskStrokes] = useState([]);
   const [resultUrl, setResultUrl] = useState("");
   const [status, setStatus] = useState("Upload a room image to start.");
@@ -146,8 +148,21 @@ export default function App() {
       if (roomUrl) {
         URL.revokeObjectURL(roomUrl);
       }
+
+      if (fireplaceReferenceUrl) {
+        URL.revokeObjectURL(fireplaceReferenceUrl);
+      }
     };
-  }, [roomUrl]);
+  }, [fireplaceReferenceUrl, roomUrl]);
+
+  function setReferenceImage(file) {
+    if (fireplaceReferenceUrl) {
+      URL.revokeObjectURL(fireplaceReferenceUrl);
+    }
+
+    setFireplaceReferenceFile(file);
+    setFireplaceReferenceUrl(file ? URL.createObjectURL(file) : "");
+  }
 
   function handleFileChange(event) {
     const nextFile = event.target.files?.[0];
@@ -164,6 +179,35 @@ export default function App() {
     setMaskStrokes([]);
     setResultUrl("");
     setStatus("Paint over the fireplace area directly on the image.");
+  }
+
+  function handleReferenceFileChange(event) {
+    const nextFile = event.target.files?.[0];
+    if (!nextFile) {
+      return;
+    }
+
+    setReferenceImage(nextFile);
+    setStatus("Reference fireplace added. Paint the room area where it should appear.");
+  }
+
+  function handleReferencePaste(event) {
+    const pastedImage = Array.from(event.clipboardData?.items ?? []).find((item) =>
+      item.type.startsWith("image/"),
+    );
+
+    if (!pastedImage) {
+      return;
+    }
+
+    event.preventDefault();
+    const file = pastedImage.getAsFile();
+    if (!file) {
+      return;
+    }
+
+    setReferenceImage(file);
+    setStatus("Reference fireplace pasted. Paint the room area where it should appear.");
   }
 
   function pointerPosition(event) {
@@ -238,6 +282,11 @@ export default function App() {
     setStatus("Mask cleared. Paint the fireplace area again.");
   }
 
+  function clearReferenceImage() {
+    setReferenceImage(null);
+    setStatus("Reference fireplace removed.");
+  }
+
   async function handleGenerate() {
     if (!roomFile || !imageRef.current) {
       setStatus("Please upload a room image first.");
@@ -272,6 +321,9 @@ export default function App() {
       formData.append("roomImage", roomImageBlob, "room.png");
       formData.append("maskImage", maskImageBlob, "mask.png");
       formData.append("fireplacePrompt", FIREPLACE_PROMPT);
+      if (fireplaceReferenceFile) {
+        formData.append("fireplaceReferenceImage", fireplaceReferenceFile);
+      }
       formData.append("imageWidth", String(imageRef.current.naturalWidth));
       formData.append("imageHeight", String(imageRef.current.naturalHeight));
 
@@ -302,7 +354,7 @@ export default function App() {
           <p className="eyebrow">Fireplace Visualizer</p>
           <h1>Stage a fireplace directly inside a real room photo.</h1>
           <p className="hero-text">
-            Upload a room, paint the target area freely, and let OpenAI create a
+            Upload a room, paint the target area freely, and let Gemini create a
             realistic fireplace mockup in place.
           </p>
         </div>
@@ -327,6 +379,36 @@ export default function App() {
               onChange={(event) => setBrushSize(Number(event.target.value))}
             />
           </label>
+
+          <label className="field">
+            <span>Optional fireplace reference image</span>
+            <input
+              className="file-input"
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              onChange={handleReferenceFileChange}
+            />
+          </label>
+
+          <div
+            className="paste-panel"
+            onPaste={handleReferencePaste}
+            tabIndex={0}
+            role="button"
+          >
+            <strong>Paste fireplace image</strong>
+            <span>Click this area and paste an image with `Cmd/Ctrl+V`.</span>
+            {fireplaceReferenceFile ? (
+              <button
+                className="secondary-button"
+                type="button"
+                onClick={clearReferenceImage}
+                disabled={isGenerating}
+              >
+                Remove reference image
+              </button>
+            ) : null}
+          </div>
 
           <button
             className="secondary-button"
@@ -417,6 +499,18 @@ export default function App() {
               </div>
             )}
           </div>
+
+          {fireplaceReferenceUrl ? (
+            <div className="reference-preview">
+              <div className="section-heading">
+                <h2>Reference fireplace</h2>
+                <p>The model will receive this as an extra input image.</p>
+              </div>
+              <div className="reference-image-shell">
+                <img src={fireplaceReferenceUrl} alt="Reference fireplace" />
+              </div>
+            </div>
+          ) : null}
         </article>
       </section>
     </main>
