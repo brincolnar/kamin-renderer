@@ -141,7 +141,7 @@ app.post(
 
 app.use(express.static(distPath));
 
-app.get("*", (request, response, next) => {
+app.get(/^(?!\/api\/).*/, (request, response, next) => {
   if (request.path.startsWith("/api/")) {
     next();
     return;
