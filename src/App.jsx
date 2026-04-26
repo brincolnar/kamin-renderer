@@ -1,376 +1,406 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import MaskEditor from "./components/MaskEditor";
+import ModelPlacement from "./components/ModelPlacement";
+import { productFireplaces } from "./domain/fireplaceCatalog";
+import {
+  DEFAULT_BRUSH_SIZE,
+  buildEditAssets,
+  imageUrlToBlob,
+} from "./domain/imageEditing";
+import { translations } from "./domain/translations";
 
 const FIREPLACE_PROMPT = "Place a cozy fireplace in the marked area.";
+const DEFAULT_MODEL = productFireplaces[0];
 
-const DEFAULT_BRUSH_SIZE = 56;
-
-function clamp(value, min, max) {
-  return Math.min(Math.max(value, min), max);
-}
-
-function canvasToBlob(canvas, type = "image/png") {
-  return new Promise((resolve, reject) => {
-    canvas.toBlob((blob) => {
-      if (!blob) {
-        reject(new Error("Canvas export failed."));
-        return;
-      }
-
-      resolve(blob);
-    }, type);
+const fetchImageEdit = async (url, formData) => {
+  const response = await fetch(url, {
+    method: "POST",
+    body: formData,
   });
-}
+  const payload = await response.json();
 
-function hasTransparentPixels(maskedCanvas) {
-  const context = maskedCanvas.getContext("2d");
-  const alphaValues = context.getImageData(
-    0,
-    0,
-    maskedCanvas.width,
-    maskedCanvas.height,
-  ).data;
-
-  for (let index = 3; index < alphaValues.length; index += 4) {
-    if (alphaValues[index] === 0) {
-      return true;
-    }
+  if (!response.ok) {
+    throw new Error(payload.error ?? "Image edit failed.");
   }
 
-  return false;
-}
+  return payload.imageUrl;
+};
 
-function drawStroke(context, stroke, width, height) {
-  if (!stroke.points.length) {
-    return;
-  }
+const isSupportedImage = (file) =>
+  ["image/jpeg", "image/png", "image/webp"].includes(file.type);
 
-  const brushRadius = Math.max(4, (stroke.brushSize / 2) * (width / stroke.displayWidth));
-  context.beginPath();
-  context.lineCap = "round";
-  context.lineJoin = "round";
-  context.lineWidth = brushRadius * 2;
-
-  const firstPoint = stroke.points[0];
-  context.moveTo(firstPoint.x * width, firstPoint.y * height);
-
-  for (let index = 1; index < stroke.points.length; index += 1) {
-    const point = stroke.points[index];
-    context.lineTo(point.x * width, point.y * height);
-  }
-
-  context.stroke();
-
-  if (stroke.points.length === 1) {
-    context.beginPath();
-    context.arc(firstPoint.x * width, firstPoint.y * height, brushRadius, 0, Math.PI * 2);
-    context.fill();
-  }
-}
-
-async function buildMaskPreviewBlob(maskedCanvas) {
-  const previewCanvas = document.createElement("canvas");
-  previewCanvas.width = maskedCanvas.width;
-  previewCanvas.height = maskedCanvas.height;
-  const context = previewCanvas.getContext("2d");
-  const tileSize = Math.max(24, Math.round(maskedCanvas.width / 32));
-
-  for (let y = 0; y < previewCanvas.height; y += tileSize) {
-    for (let x = 0; x < previewCanvas.width; x += tileSize) {
-      const isDark = ((x / tileSize) + (y / tileSize)) % 2 === 0;
-      context.fillStyle = isDark ? "#d7d7d7" : "#f5f5f5";
-      context.fillRect(x, y, tileSize, tileSize);
-    }
-  }
-
-  context.drawImage(maskedCanvas, 0, 0);
-  return canvasToBlob(previewCanvas);
-}
-
-async function buildEditAssets(image, maskStrokes) {
-  const canvas = document.createElement("canvas");
-  canvas.width = image.naturalWidth;
-  canvas.height = image.naturalHeight;
-
-  const context = canvas.getContext("2d");
-  context.drawImage(image, 0, 0, canvas.width, canvas.height);
-  const roomImageBlob = await canvasToBlob(canvas);
-
-  const maskedCanvas = document.createElement("canvas");
-  maskedCanvas.width = image.naturalWidth;
-  maskedCanvas.height = image.naturalHeight;
-  const maskedContext = maskedCanvas.getContext("2d");
-  maskedContext.drawImage(image, 0, 0, maskedCanvas.width, maskedCanvas.height);
-  maskedContext.save();
-  maskedContext.globalCompositeOperation = "destination-out";
-  maskedContext.strokeStyle = "rgba(0, 0, 0, 1)";
-  maskedContext.fillStyle = "rgba(0, 0, 0, 1)";
-
-  for (const stroke of maskStrokes) {
-    drawStroke(maskedContext, stroke, maskedCanvas.width, maskedCanvas.height);
-  }
-
-  maskedContext.restore();
-
-  const maskImageBlob = await canvasToBlob(maskedCanvas);
-  const maskPreviewBlob = await buildMaskPreviewBlob(maskedCanvas);
-  const maskHasTransparency = hasTransparentPixels(maskedCanvas);
-
-  return { roomImageBlob, maskImageBlob, maskPreviewBlob, maskHasTransparency };
-}
-
-function downloadBlob(blob, filename) {
-  const objectUrl = URL.createObjectURL(blob);
+const downloadImageUrl = (imageUrl, filename) => {
   const link = document.createElement("a");
-  link.href = objectUrl;
+  link.href = imageUrl;
   link.download = filename;
   document.body.append(link);
   link.click();
   link.remove();
-  setTimeout(() => URL.revokeObjectURL(objectUrl), 0);
-}
+};
 
 export default function App() {
-  const [roomFile, setRoomFile] = useState(null);
+  const [language, setLanguage] = useState("en");
+  const t = translations[language];
   const [roomUrl, setRoomUrl] = useState("");
-  const [fireplaceReferenceFile, setFireplaceReferenceFile] = useState(null);
-  const [fireplaceReferenceUrl, setFireplaceReferenceUrl] = useState("");
-  const [maskStrokes, setMaskStrokes] = useState([]);
-  const [resultUrl, setResultUrl] = useState("");
-  const [status, setStatus] = useState("Upload a room image to start.");
-  const [isGenerating, setIsGenerating] = useState(false);
-  const [isPainting, setIsPainting] = useState(false);
+  const [baseRoomUrl, setBaseRoomUrl] = useState("");
+  const [removalStrokes, setRemovalStrokes] = useState([]);
+  const [fireplaceStrokes, setFireplaceStrokes] = useState([]);
   const [brushSize, setBrushSize] = useState(DEFAULT_BRUSH_SIZE);
-  const imageFrameRef = useRef(null);
-  const imageRef = useRef(null);
+  const [removalPreviewUrl, setRemovalPreviewUrl] = useState("");
+  const [renderMode, setRenderMode] = useState("");
+  const [status, setStatus] = useState(t.awaitingUpload);
+  const [operation, setOperation] = useState("");
+  const [referenceFile, setReferenceFile] = useState(null);
+  const [referenceUrl, setReferenceUrl] = useState("");
+  const [fireplaceResultUrl, setFireplaceResultUrl] = useState("");
+  const [selectedModelId, setSelectedModelId] = useState(DEFAULT_MODEL.id);
+  const [modelTransform, setModelTransform] = useState(DEFAULT_MODEL.defaultTransform);
+  const [rawCompositeUrl, setRawCompositeUrl] = useState("");
+  const [rawCompositeBlob, setRawCompositeBlob] = useState(null);
+  const [polishedUrl, setPolishedUrl] = useState("");
+  const placementRef = useRef(null);
+  const roomObjectUrlRef = useRef("");
+  const cleanedObjectUrlRef = useRef("");
+  const referenceObjectUrlRef = useRef("");
+  const rawObjectUrlRef = useRef("");
+
+  const selectedModel = useMemo(
+    () => productFireplaces.find((model) => model.id === selectedModelId) ?? DEFAULT_MODEL,
+    [selectedModelId],
+  );
+  const isBusy = Boolean(operation);
+  const isCleanedRoomActive = Boolean(removalPreviewUrl && baseRoomUrl === removalPreviewUrl);
 
   useEffect(() => {
-    return () => {
-      if (roomUrl) {
-        URL.revokeObjectURL(roomUrl);
-      }
-
-      if (fireplaceReferenceUrl) {
-        URL.revokeObjectURL(fireplaceReferenceUrl);
-      }
-    };
-  }, [fireplaceReferenceUrl, roomUrl]);
-
-  function setReferenceImage(file) {
-    if (fireplaceReferenceUrl) {
-      URL.revokeObjectURL(fireplaceReferenceUrl);
-    }
-
-    setFireplaceReferenceFile(file);
-    setFireplaceReferenceUrl(file ? URL.createObjectURL(file) : "");
-  }
-
-  function handleFileChange(event) {
-    const nextFile = event.target.files?.[0];
-    if (!nextFile) {
-      return;
-    }
-
-    if (roomUrl) {
-      URL.revokeObjectURL(roomUrl);
-    }
-
-    setRoomFile(nextFile);
-    setRoomUrl(URL.createObjectURL(nextFile));
-    setMaskStrokes([]);
-    setResultUrl("");
-    setStatus("Paint over the fireplace area directly on the image.");
-  }
-
-  function handleReferenceFileChange(event) {
-    const nextFile = event.target.files?.[0];
-    if (!nextFile) {
-      return;
-    }
-
-    setReferenceImage(nextFile);
-    setStatus("Reference fireplace added. Paint the room area where it should appear.");
-  }
-
-  function handleReferencePaste(event) {
-    const pastedImage = Array.from(event.clipboardData?.items ?? []).find((item) =>
-      item.type.startsWith("image/"),
+    setStatus((currentStatus) =>
+      currentStatus === translations.en.awaitingUpload ||
+      currentStatus === translations.sl.awaitingUpload
+        ? t.awaitingUpload
+        : currentStatus,
     );
+  }, [t]);
 
-    if (!pastedImage) {
-      return;
+  useEffect(
+    () => () => {
+      if (roomObjectUrlRef.current) {
+        URL.revokeObjectURL(roomObjectUrlRef.current);
+      }
+      if (referenceObjectUrlRef.current) {
+        URL.revokeObjectURL(referenceObjectUrlRef.current);
+      }
+      if (cleanedObjectUrlRef.current) {
+        URL.revokeObjectURL(cleanedObjectUrlRef.current);
+      }
+      if (rawObjectUrlRef.current) {
+        URL.revokeObjectURL(rawObjectUrlRef.current);
+      }
+    },
+    [],
+  );
+
+  const resetGeneratedResults = () => {
+    setFireplaceResultUrl("");
+    setRawCompositeBlob(null);
+    setPolishedUrl("");
+    if (rawObjectUrlRef.current) {
+      URL.revokeObjectURL(rawObjectUrlRef.current);
+      rawObjectUrlRef.current = "";
     }
+    setRawCompositeUrl("");
+  };
 
-    event.preventDefault();
-    const file = pastedImage.getAsFile();
+  const handleRoomUpload = (event) => {
+    const file = event.target.files?.[0];
     if (!file) {
       return;
     }
 
-    setReferenceImage(file);
-    setStatus("Reference fireplace pasted. Paint the room area where it should appear.");
-  }
-
-  function pointerPosition(event) {
-    const bounds =
-      imageRef.current?.getBoundingClientRect() ??
-      imageFrameRef.current?.getBoundingClientRect();
-    if (!bounds) {
-      return null;
-    }
-
-    return {
-      x: clamp((event.clientX - bounds.left) / bounds.width, 0, 1),
-      y: clamp((event.clientY - bounds.top) / bounds.height, 0, 1),
-      displayWidth: bounds.width,
-    };
-  }
-
-  function handlePointerDown(event) {
-    if (!roomUrl) {
+    if (!isSupportedImage(file)) {
+      setStatus(t.unsupportedFile);
       return;
     }
 
-    const position = pointerPosition(event);
-    if (!position) {
+    if (roomObjectUrlRef.current) {
+      URL.revokeObjectURL(roomObjectUrlRef.current);
+    }
+    if (cleanedObjectUrlRef.current) {
+      URL.revokeObjectURL(cleanedObjectUrlRef.current);
+      cleanedObjectUrlRef.current = "";
+    }
+
+    const nextRoomUrl = URL.createObjectURL(file);
+    roomObjectUrlRef.current = nextRoomUrl;
+    setRoomUrl(nextRoomUrl);
+    setBaseRoomUrl(nextRoomUrl);
+    setRemovalStrokes([]);
+    setFireplaceStrokes([]);
+    setRemovalPreviewUrl("");
+    setRenderMode("");
+    resetGeneratedResults();
+    setStatus(t.roomReady);
+  };
+
+  const clearReference = () => {
+    setReferenceFile(null);
+    if (referenceObjectUrlRef.current) {
+      URL.revokeObjectURL(referenceObjectUrlRef.current);
+      referenceObjectUrlRef.current = "";
+    }
+    setReferenceUrl("");
+  };
+
+  const setReferenceImage = (file) => {
+    clearReference();
+    const objectUrl = URL.createObjectURL(file);
+    referenceObjectUrlRef.current = objectUrl;
+    setReferenceFile(file);
+    setReferenceUrl(objectUrl);
+  };
+
+  const handleReferenceUpload = (event) => {
+    const file = event.target.files?.[0];
+    if (file && isSupportedImage(file)) {
+      setReferenceImage(file);
+    }
+  };
+
+  const handleReferencePaste = (event) => {
+    const item = Array.from(event.clipboardData?.items ?? []).find((entry) =>
+      entry.type.startsWith("image/"),
+    );
+
+    if (!item) {
       return;
     }
 
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-    setIsPainting(true);
-    setMaskStrokes((currentStrokes) => [
-      ...currentStrokes,
-      {
-        brushSize,
-        displayWidth: position.displayWidth,
-        points: [{ x: position.x, y: position.y }],
-      },
-    ]);
-  }
+    event.preventDefault();
+    const file = item.getAsFile();
+    if (file) {
+      setReferenceImage(file);
+    }
+  };
 
-  function handlePointerMove(event) {
-    if (!isPainting) {
+  const handleCleanedUpload = (event) => {
+    const file = event.target.files?.[0];
+    if (!file) {
       return;
     }
 
-    const position = pointerPosition(event);
-    if (!position) {
+    if (!isSupportedImage(file)) {
+      setStatus(t.unsupportedFile);
       return;
     }
 
-    setMaskStrokes((currentStrokes) => {
-      if (!currentStrokes.length) {
-        return currentStrokes;
-      }
+    if (cleanedObjectUrlRef.current) {
+      URL.revokeObjectURL(cleanedObjectUrlRef.current);
+    }
 
-      const nextStrokes = [...currentStrokes];
-      const activeStroke = nextStrokes[nextStrokes.length - 1];
-      nextStrokes[nextStrokes.length - 1] = {
-        ...activeStroke,
-        points: [...activeStroke.points, { x: position.x, y: position.y }],
-      };
-      return nextStrokes;
-    });
-  }
+    const objectUrl = URL.createObjectURL(file);
+    cleanedObjectUrlRef.current = objectUrl;
+    setRemovalPreviewUrl(objectUrl);
+    setBaseRoomUrl(objectUrl);
+    setFireplaceStrokes([]);
+    resetGeneratedResults();
+    setStatus(t.cleanedAccepted);
+    event.target.value = "";
+  };
 
-  function handlePointerUp(event) {
-    event.currentTarget.releasePointerCapture?.(event.pointerId);
-    setIsPainting(false);
-  }
-
-  function clearMask() {
-    setMaskStrokes([]);
-    setStatus("Mask cleared. Paint the fireplace area again.");
-  }
-
-  function clearReferenceImage() {
-    setReferenceImage(null);
-    setStatus("Reference fireplace removed.");
-  }
-
-  async function handleGenerate() {
-    if (!roomFile || !imageRef.current) {
-      setStatus("Please upload a room image first.");
+  const removeFurniture = async () => {
+    if (!baseRoomUrl) {
+      setStatus(t.uploadFirst);
       return;
     }
 
-    if (!maskStrokes.length) {
-      setStatus("Paint the fireplace area before generating.");
+    if (!removalStrokes.length) {
+      setStatus(t.maskRequired);
       return;
     }
 
     try {
-      setIsGenerating(true);
-      setStatus("Generating fireplace placement...");
-      setResultUrl("");
-
-      const {
-        roomImageBlob,
-        maskImageBlob,
-        maskPreviewBlob,
-        maskHasTransparency,
-      } = await buildEditAssets(imageRef.current, maskStrokes);
+      setOperation("removal");
+      setStatus(t.loadingRemoval);
+      const { roomImageBlob, maskImageBlob, maskHasTransparency } = await buildEditAssets(
+        roomUrl,
+        removalStrokes,
+      );
 
       if (!maskHasTransparency) {
-        throw new Error("Generated mask is missing transparent alpha in the painted area.");
+        throw new Error(t.maskRequired);
       }
 
-      downloadBlob(maskImageBlob, "fireplace-mask.png");
-      downloadBlob(maskPreviewBlob, "fireplace-mask-preview.png");
+      const formData = new FormData();
+      formData.append("roomImage", roomImageBlob, "room.png");
+      formData.append("maskImage", maskImageBlob, "mask.png");
+      const imageUrl = await fetchImageEdit("/api/remove-furniture", formData);
+      if (cleanedObjectUrlRef.current) {
+        URL.revokeObjectURL(cleanedObjectUrlRef.current);
+        cleanedObjectUrlRef.current = "";
+      }
+      setRemovalPreviewUrl(imageUrl);
+      setStatus(t.removalReady);
+    } catch (error) {
+      setStatus(error.message);
+    } finally {
+      setOperation("");
+    }
+  };
+
+  const skipRemoval = () => {
+    setBaseRoomUrl(roomUrl);
+    setRemovalPreviewUrl("");
+    setStatus(t.removalSkipped);
+  };
+
+  const acceptCleanedRoom = () => {
+    if (!removalPreviewUrl) {
+      return;
+    }
+
+    setBaseRoomUrl(removalPreviewUrl);
+    setFireplaceStrokes([]);
+    resetGeneratedResults();
+    setStatus(t.cleanedAccepted);
+  };
+
+  const downloadCleanedRoom = () => {
+    if (!removalPreviewUrl) {
+      return;
+    }
+
+    downloadImageUrl(removalPreviewUrl, "cleaned-room.png");
+  };
+
+  const selectRenderMode = (mode) => {
+    setRenderMode(mode);
+    resetGeneratedResults();
+    setStatus(t.modeSelected);
+  };
+
+  const generateFireplace = async () => {
+    if (!baseRoomUrl) {
+      setStatus(t.uploadFirst);
+      return;
+    }
+
+    if (!fireplaceStrokes.length) {
+      setStatus(t.maskRequired);
+      return;
+    }
+
+    try {
+      setOperation("fireplace");
+      setStatus(t.loadingFireplace);
+      const { roomImageBlob, maskImageBlob, maskHasTransparency } = await buildEditAssets(
+        baseRoomUrl,
+        fireplaceStrokes,
+      );
+
+      if (!maskHasTransparency) {
+        throw new Error(t.maskRequired);
+      }
 
       const formData = new FormData();
       formData.append("roomImage", roomImageBlob, "room.png");
       formData.append("maskImage", maskImageBlob, "mask.png");
       formData.append("fireplacePrompt", FIREPLACE_PROMPT);
-      if (fireplaceReferenceFile) {
-        formData.append("fireplaceReferenceImage", fireplaceReferenceFile);
-      }
-      formData.append("imageWidth", String(imageRef.current.naturalWidth));
-      formData.append("imageHeight", String(imageRef.current.naturalHeight));
 
-      const response = await fetch("/api/render-fireplace", {
-        method: "POST",
-        body: formData,
-      });
-
-      const payload = await response.json();
-
-      if (!response.ok) {
-        throw new Error(payload.error ?? "Generation failed.");
+      if (referenceFile) {
+        formData.append("fireplaceReferenceImage", referenceFile);
       }
 
-      setResultUrl(payload.imageUrl);
-      setStatus("Fireplace generated. Paint a new mask and try again if needed.");
+      const imageUrl = await fetchImageEdit("/api/render-fireplace", formData);
+      setFireplaceResultUrl(imageUrl);
+      setStatus(t.fireplaceReady);
     } catch (error) {
       setStatus(error.message);
     } finally {
-      setIsGenerating(false);
+      setOperation("");
     }
-  }
+  };
+
+  const selectModel = (model) => {
+    setSelectedModelId(model.id);
+    setModelTransform(model.defaultTransform);
+    resetGeneratedResults();
+  };
+
+  const exportRawComposite = async () => {
+    if (!selectedModel) {
+      setStatus(t.modelRequired);
+      return;
+    }
+
+    try {
+      const blob = await placementRef.current.exportComposite();
+      if (rawObjectUrlRef.current) {
+        URL.revokeObjectURL(rawObjectUrlRef.current);
+      }
+
+      const objectUrl = URL.createObjectURL(blob);
+      rawObjectUrlRef.current = objectUrl;
+      setRawCompositeBlob(blob);
+      setRawCompositeUrl(objectUrl);
+      setPolishedUrl("");
+      setStatus(t.compositeReady);
+    } catch (error) {
+      setStatus(error.message);
+    }
+  };
+
+  const polishComposite = async () => {
+    if (!rawCompositeBlob) {
+      setStatus(t.compositeReady);
+      return;
+    }
+
+    try {
+      setOperation("polish");
+      setStatus(t.loadingPolish);
+      const baseImageBlob = await imageUrlToBlob(baseRoomUrl);
+      const formData = new FormData();
+      formData.append("roomImage", baseImageBlob, "room.png");
+      formData.append("compositeImage", rawCompositeBlob, "raw-composite.png");
+      formData.append("modelName", selectedModel.name.en);
+      const imageUrl = await fetchImageEdit("/api/polish-3d-composite", formData);
+      setPolishedUrl(imageUrl);
+      setStatus(t.polishReady);
+    } catch (error) {
+      setStatus(error.message);
+    } finally {
+      setOperation("");
+    }
+  };
 
   return (
     <main className="page-shell">
-      <section className="hero-card">
+      <section className="top-band">
         <div className="hero-copy">
-          <p className="eyebrow">Fireplace Visualizer</p>
-          <h1>Stage a fireplace directly inside a real room photo.</h1>
-          <p className="hero-text">
-            Upload a room, paint the target area freely, and let Gemini create a
-            realistic fireplace mockup in place.
-          </p>
+          <p className="eyebrow">{t.appName}</p>
+          <h1>{t.headline}</h1>
+          <p className="hero-text">{t.intro}</p>
         </div>
+
         <div className="control-panel">
           <label className="field">
-            <span>1. Upload room image</span>
+            <span>{t.language}</span>
+            <select value={language} onChange={(event) => setLanguage(event.target.value)}>
+              <option value="en">{t.english}</option>
+              <option value="sl">{t.slovenian}</option>
+            </select>
+          </label>
+
+          <label className="field">
+            <span>{t.uploadRoom}</span>
             <input
               className="file-input"
               type="file"
               accept="image/png,image/jpeg,image/webp"
-              onChange={handleFileChange}
+              onChange={handleRoomUpload}
             />
           </label>
 
           <label className="field">
-            <span>2. Brush size</span>
+            <span>{t.brushSize}</span>
             <input
               type="range"
               min="16"
@@ -380,137 +410,350 @@ export default function App() {
             />
           </label>
 
-          <label className="field">
-            <span>Optional fireplace reference image</span>
-            <input
-              className="file-input"
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              onChange={handleReferenceFileChange}
-            />
-          </label>
-
-          <div
-            className="paste-panel"
-            onPaste={handleReferencePaste}
-            tabIndex={0}
-            role="button"
-          >
-            <strong>Paste fireplace image</strong>
-            <span>Click this area and paste an image with `Cmd/Ctrl+V`.</span>
-            {fireplaceReferenceFile ? (
-              <button
-                className="secondary-button"
-                type="button"
-                onClick={clearReferenceImage}
-                disabled={isGenerating}
-              >
-                Remove reference image
-              </button>
-            ) : null}
-          </div>
-
-          <button
-            className="secondary-button"
-            type="button"
-            onClick={clearMask}
-            disabled={!maskStrokes.length || isGenerating}
-          >
-            Clear painted mask
-          </button>
-
-          <button
-            className="generate-button"
-            type="button"
-            onClick={handleGenerate}
-            disabled={isGenerating || !roomFile}
-          >
-            {isGenerating ? "Rendering..." : "3. Generate fireplace"}
-          </button>
-
-          <p className="status-text">{status}</p>
+          <p className="status-text" aria-live="polite">
+            {status}
+          </p>
         </div>
       </section>
 
-      <section className="workspace-grid">
-        <article className="canvas-card">
+      <section className="workflow-grid">
+        <article className="panel panel-large">
           <div className="section-heading">
-            <h2>Room image</h2>
-            <p>Paint directly over the area where the fireplace should appear.</p>
+            <h2>{t.furnitureRemoval}</h2>
+            <p>{t.furnitureRemovalCopy}</p>
           </div>
-          <div
-            className={`image-stage ${roomUrl ? "is-ready" : ""}`}
-            ref={imageFrameRef}
-          >
-            {roomUrl ? (
-              <div className="image-preview-shell">
-                <img ref={imageRef} src={roomUrl} alt="Uploaded room" />
-                <svg
-                  className="mask-overlay"
-                  viewBox="0 0 1000 1000"
-                  preserveAspectRatio="none"
-                  onPointerDown={handlePointerDown}
-                  onPointerMove={handlePointerMove}
-                  onPointerUp={handlePointerUp}
-                  onPointerLeave={handlePointerUp}
-                >
-                  {maskStrokes.map((stroke, index) => (
-                    <g key={`${index}-${stroke.points.length}`}>
-                      {stroke.points.length === 1 ? (
-                        <circle
-                          cx={stroke.points[0].x * 1000}
-                          cy={stroke.points[0].y * 1000}
-                          r={(stroke.brushSize / stroke.displayWidth) * 500}
-                        />
-                      ) : (
-                        <polyline
-                          fill="none"
-                          points={stroke.points
-                            .map((point) => `${point.x * 1000},${point.y * 1000}`)
-                            .join(" ")}
-                          strokeWidth={(stroke.brushSize / stroke.displayWidth) * 1000}
-                        />
-                      )}
-                    </g>
-                  ))}
-                </svg>
-              </div>
+          <MaskEditor
+            brushSize={brushSize}
+            disabled={isBusy}
+            emptyLabel={t.awaitingUpload}
+            imageAlt={t.originalRoom}
+            imageUrl={roomUrl}
+            onStrokesChange={setRemovalStrokes}
+            strokes={removalStrokes}
+          />
+          <div className="button-row">
+            <button type="button" onClick={skipRemoval} disabled={!roomUrl || isBusy}>
+              {t.skipRemoval}
+            </button>
+            <button
+              type="button"
+              className="primary-button"
+              onClick={removeFurniture}
+              disabled={!roomUrl || isBusy || !removalStrokes.length}
+            >
+              {operation === "removal" ? t.loadingRemoval : t.removeFurniture}
+            </button>
+            <button
+              type="button"
+              onClick={() => setRemovalStrokes([])}
+              disabled={!removalStrokes.length || isBusy}
+            >
+              {t.clearMask}
+            </button>
+          </div>
+        </article>
+
+        <article className={`panel ${isCleanedRoomActive ? "is-active-base" : ""}`}>
+          <div className="section-heading">
+            <h2>{t.cleanedRoom}</h2>
+            <p>
+              {isCleanedRoomActive
+                ? t.usingCleaned
+                : removalPreviewUrl
+                  ? t.removalReady
+                  : t.awaitingResult}
+            </p>
+          </div>
+          <div className="image-stage is-result">
+            {removalPreviewUrl ? (
+              <img src={removalPreviewUrl} alt={t.cleanedRoom} />
             ) : (
               <div className="empty-state">
-                <strong>Room preview</strong>
-                <span>Upload an image to start painting the fireplace mask.</span>
+                <strong>{t.awaitingResult}</strong>
+              </div>
+            )}
+          </div>
+          <div className="button-row">
+            <button
+              type="button"
+              className={isCleanedRoomActive ? "confirmed-button" : ""}
+              onClick={acceptCleanedRoom}
+              disabled={!removalPreviewUrl || isBusy}
+            >
+              {isCleanedRoomActive ? t.usingCleaned : t.acceptCleaned}
+            </button>
+            <button type="button" onClick={downloadCleanedRoom} disabled={!removalPreviewUrl}>
+              {t.downloadCleaned}
+            </button>
+            <label className={`button-like ${isBusy ? "is-disabled" : ""}`}>
+              {t.uploadCleaned}
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={handleCleanedUpload}
+                disabled={isBusy}
+              />
+            </label>
+            <button
+              type="button"
+              onClick={removeFurniture}
+              disabled={!removalPreviewUrl || isBusy || !removalStrokes.length}
+            >
+              {t.tryAgain}
+            </button>
+            <button
+              type="button"
+              onClick={() => setStatus(t.furnitureRemovalCopy)}
+              disabled={!removalPreviewUrl || isBusy}
+            >
+              {t.editMask}
+            </button>
+          </div>
+        </article>
+      </section>
+
+      <section className="mode-band">
+        <div className="section-heading">
+          <h2>{t.renderMode}</h2>
+        </div>
+        <div className="mode-grid">
+          <button
+            className={`mode-card ${renderMode === "ai" ? "is-selected" : ""}`}
+            type="button"
+            onClick={() => selectRenderMode("ai")}
+            disabled={!baseRoomUrl || isBusy}
+          >
+            <strong>{t.aiMode}</strong>
+            <span>{t.aiModeCopy}</span>
+          </button>
+          <button
+            className={`mode-card ${renderMode === "3d" ? "is-selected" : ""}`}
+            type="button"
+            onClick={() => selectRenderMode("3d")}
+            disabled={!baseRoomUrl || isBusy}
+          >
+            <strong>{t.modelMode}</strong>
+            <span>{t.modelModeCopy}</span>
+          </button>
+        </div>
+      </section>
+
+      {renderMode === "ai" ? (
+        <section className="workflow-grid">
+          <article className="panel panel-large">
+            <div className="section-heading">
+              <h2>{t.fireplacePlacement}</h2>
+              <p>{t.aiModeCopy}</p>
+            </div>
+            <MaskEditor
+              brushSize={brushSize}
+              disabled={isBusy}
+              emptyLabel={t.awaitingUpload}
+              imageAlt={t.baseImage}
+              imageUrl={baseRoomUrl}
+              onStrokesChange={setFireplaceStrokes}
+              strokes={fireplaceStrokes}
+            />
+            <div className="button-row">
+              <button
+                type="button"
+                className="primary-button"
+                onClick={generateFireplace}
+                disabled={!baseRoomUrl || isBusy || !fireplaceStrokes.length}
+              >
+                {operation === "fireplace" ? t.loadingFireplace : t.generateFireplace}
+              </button>
+              <button
+                type="button"
+                onClick={() => setFireplaceStrokes([])}
+                disabled={!fireplaceStrokes.length || isBusy}
+              >
+                {t.clearMask}
+              </button>
+            </div>
+          </article>
+
+          <article className="panel">
+            <div className="section-heading">
+              <h2>{t.referenceImage}</h2>
+            </div>
+            <label className="field">
+              <input
+                className="file-input"
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={handleReferenceUpload}
+              />
+            </label>
+            <div className="paste-panel" onPaste={handleReferencePaste} tabIndex={0}>
+              <strong>{t.pasteReference}</strong>
+              <span>{t.pasteReferenceHint}</span>
+            </div>
+            {referenceUrl ? (
+              <>
+                <div className="reference-image-shell">
+                  <img src={referenceUrl} alt={t.referenceImage} />
+                </div>
+                <button type="button" onClick={clearReference} disabled={isBusy}>
+                  {t.removeReference}
+                </button>
+              </>
+            ) : null}
+          </article>
+        </section>
+      ) : null}
+
+      {renderMode === "3d" ? (
+        <section className="workflow-grid">
+          <article className="panel">
+            <div className="section-heading">
+              <h2>{t.modelCatalog}</h2>
+            </div>
+            <div className="model-list">
+              {productFireplaces.map((model) => (
+                <button
+                  className={`model-card ${selectedModel.id === model.id ? "is-selected" : ""}`}
+                  key={model.id}
+                  type="button"
+                  onClick={() => selectModel(model)}
+                >
+                  <span className="model-swatch" style={{ "--model-accent": model.accent }} />
+                  <strong>{model.name[language]}</strong>
+                </button>
+              ))}
+            </div>
+          </article>
+
+          <article className="panel panel-large">
+            <div className="section-heading">
+              <h2>{t.placement}</h2>
+              <p>{selectedModel.name[language]}</p>
+            </div>
+            <ModelPlacement
+              ref={placementRef}
+              model={selectedModel}
+              onLoadError={() => setStatus(t.modelLoadError)}
+              onTransformChange={setModelTransform}
+              roomUrl={baseRoomUrl}
+              transform={modelTransform}
+            />
+            <div className="slider-grid">
+              <label className="field">
+                <span>{t.yaw}</span>
+                <input
+                  type="range"
+                  min="-180"
+                  max="180"
+                  value={modelTransform.rotationY}
+                  onChange={(event) =>
+                    setModelTransform({
+                      ...modelTransform,
+                      rotationY: Number(event.target.value),
+                    })
+                  }
+                />
+              </label>
+              <label className="field">
+                <span>{t.pitch}</span>
+                <input
+                  type="range"
+                  min="-180"
+                  max="180"
+                  value={modelTransform.rotationX}
+                  onChange={(event) =>
+                    setModelTransform({
+                      ...modelTransform,
+                      rotationX: Number(event.target.value),
+                    })
+                  }
+                />
+              </label>
+              <label className="field">
+                <span>{t.roll}</span>
+                <input
+                  type="range"
+                  min="-180"
+                  max="180"
+                  value={modelTransform.rotationZ}
+                  onChange={(event) =>
+                    setModelTransform({
+                      ...modelTransform,
+                      rotationZ: Number(event.target.value),
+                    })
+                  }
+                />
+              </label>
+              <label className="field">
+                <span>{t.scale}</span>
+                <input
+                  type="range"
+                  min="0.35"
+                  max="2.3"
+                  step="0.01"
+                  value={modelTransform.scale}
+                  onChange={(event) =>
+                    setModelTransform({
+                      ...modelTransform,
+                      scale: Number(event.target.value),
+                    })
+                  }
+                />
+              </label>
+            </div>
+            <div className="button-row">
+              <button
+                type="button"
+                onClick={() => setModelTransform(selectedModel.defaultTransform)}
+                disabled={isBusy}
+              >
+                {t.reset}
+              </button>
+              <button type="button" className="primary-button" onClick={exportRawComposite}>
+                {t.exportComposite}
+              </button>
+              <button
+                type="button"
+                onClick={polishComposite}
+                disabled={!rawCompositeBlob || isBusy}
+              >
+                {operation === "polish" ? t.loadingPolish : t.polishComposite}
+              </button>
+            </div>
+          </article>
+        </section>
+      ) : null}
+
+      <section className="results-grid">
+        <article className="panel">
+          <div className="section-heading">
+            <h2>{renderMode === "3d" ? t.rawComposite : t.result}</h2>
+          </div>
+          <div className="image-stage is-result">
+            {renderMode === "3d" && rawCompositeUrl ? (
+              <img src={rawCompositeUrl} alt={t.rawComposite} />
+            ) : fireplaceResultUrl ? (
+              <img src={fireplaceResultUrl} alt={t.result} />
+            ) : (
+              <div className="empty-state">
+                <strong>{t.awaitingResult}</strong>
               </div>
             )}
           </div>
         </article>
 
-        <article className="canvas-card">
+        <article className="panel">
           <div className="section-heading">
-            <h2>Rendered result</h2>
-            <p>The generated mockup will appear here.</p>
+            <h2>{t.polishedResult}</h2>
           </div>
           <div className="image-stage is-result">
-            {resultUrl ? (
-              <img src={resultUrl} alt="Room with generated fireplace" />
+            {polishedUrl ? (
+              <img src={polishedUrl} alt={t.polishedResult} />
             ) : (
               <div className="empty-state">
-                <strong>Awaiting render</strong>
-                <span>The generated fireplace scene will appear after rendering.</span>
+                <strong>{t.awaitingResult}</strong>
               </div>
             )}
           </div>
-
-          {fireplaceReferenceUrl ? (
-            <div className="reference-preview">
-              <div className="section-heading">
-                <h2>Reference fireplace</h2>
-                <p>The model will receive this as an extra input image.</p>
-              </div>
-              <div className="reference-image-shell">
-                <img src={fireplaceReferenceUrl} alt="Reference fireplace" />
-              </div>
-            </div>
-          ) : null}
         </article>
       </section>
     </main>
