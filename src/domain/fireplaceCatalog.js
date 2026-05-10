@@ -1,136 +1,92 @@
-import hangingModel from "../../fireplaces/glbs/hanging-fireplace.glb?url";
-import quiteTallModel from "../../fireplaces/glbs/quite-tall-fireplace.glb?url";
-import simpleSquareModel from "../../fireplaces/glbs/simple-square-fireplace.glb?url";
-import squareModel from "../../fireplaces/glbs/square-fireplace.glb?url";
-import stoveModel from "../../fireplaces/glbs/stove-fireplace.glb?url";
-import tallModel from "../../fireplaces/glbs/tall-fireplace.glb?url";
-import twoSidedModel from "../../fireplaces/glbs/twosided-fireplace.glb?url";
-import wallInsertModel from "../../fireplaces/glbs/wallinsert-fireplace.glb?url";
+import catalogSeed from "../data/fireplaceInserts.json";
 
-const DEFAULT_PITCH = 108;
-const DEFAULT_SCALE = 1.72;
+export const fireplaceInserts = catalogSeed.products;
 
-export const fireplaceCatalog = [
-  {
-    id: "wall-insert",
-    name: { en: "Wall Insert Fireplace", sl: "Vgradni stenski kamin" },
-    modelUrl: wallInsertModel,
-    accent: "#c65f3d",
-    orientation: { x: -90, y: 0, z: 0 },
-    defaultTransform: {
-      x: 0,
-      y: 0.08,
-      rotationX: DEFAULT_PITCH,
-      rotationY: 0,
-      rotationZ: 0,
-      scale: DEFAULT_SCALE,
-    },
-  },
-  {
-    id: "simple-square",
-    name: { en: "Simple Square Fireplace", sl: "Preprost kvadratni kamin" },
-    modelUrl: simpleSquareModel,
-    accent: "#d09a4d",
-    orientation: { x: -90, y: 0, z: 0 },
-    defaultTransform: {
-      x: 0,
-      y: 0.06,
-      rotationX: DEFAULT_PITCH,
-      rotationY: 0,
-      rotationZ: 0,
-      scale: DEFAULT_SCALE,
-    },
-  },
-  {
-    id: "square",
-    name: { en: "Square Fireplace", sl: "Kvadratni kamin" },
-    modelUrl: squareModel,
-    accent: "#899e7d",
-    orientation: { x: 0, y: 0, z: 0 },
-    defaultTransform: {
-      x: 0,
-      y: 0.06,
-      rotationX: DEFAULT_PITCH,
-      rotationY: 0,
-      rotationZ: 0,
-      scale: DEFAULT_SCALE,
-    },
-  },
-  {
-    id: "stove",
-    name: { en: "Stove Fireplace", sl: "Kaminska peč" },
-    modelUrl: stoveModel,
-    accent: "#b94e4e",
-    orientation: { x: -90, y: 0, z: 0 },
-    defaultTransform: {
-      x: 0,
-      y: -0.02,
-      rotationX: DEFAULT_PITCH,
-      rotationY: 0,
-      rotationZ: 0,
-      scale: DEFAULT_SCALE,
-    },
-  },
-  {
-    id: "tall",
-    name: { en: "Tall Fireplace", sl: "Visok kamin" },
-    modelUrl: tallModel,
-    accent: "#8c7cc2",
-    orientation: { x: -90, y: 0, z: 0 },
-    defaultTransform: {
-      x: 0,
-      y: 0.02,
-      rotationX: DEFAULT_PITCH,
-      rotationY: 0,
-      rotationZ: 0,
-      scale: DEFAULT_SCALE,
-    },
-  },
-  {
-    id: "quite-tall",
-    name: { en: "Tall Slim Fireplace", sl: "Visok ozek kamin" },
-    modelUrl: quiteTallModel,
-    accent: "#4f8c84",
-    orientation: { x: -90, y: 0, z: 0 },
-    defaultTransform: {
-      x: 0,
-      y: 0.02,
-      rotationX: DEFAULT_PITCH,
-      rotationY: 0,
-      rotationZ: 0,
-      scale: DEFAULT_SCALE,
-    },
-  },
-  {
-    id: "two-sided",
-    name: { en: "Two-Sided Fireplace", sl: "Dvostranski kamin" },
-    modelUrl: twoSidedModel,
-    accent: "#c8876b",
-    orientation: { x: -90, y: 0, z: 0 },
-    defaultTransform: {
-      x: 0,
-      y: 0.04,
-      rotationX: DEFAULT_PITCH,
-      rotationY: 0,
-      rotationZ: 0,
-      scale: DEFAULT_SCALE,
-    },
-  },
-  {
-    id: "hanging",
-    name: { en: "Hanging Fireplace", sl: "Viseči kamin" },
-    modelUrl: hangingModel,
-    accent: "#627ea0",
-    orientation: { x: -90, y: 0, z: 0 },
-    defaultTransform: {
-      x: 0,
-      y: 0.08,
-      rotationX: DEFAULT_PITCH,
-      rotationY: 0,
-      rotationZ: 0,
-      scale: DEFAULT_SCALE,
-    },
-  },
+export const glazingTypes = [
+  "Ravna zasteklitev",
+  "Kotna zasteklitev",
+  "Tristranska zasteklitev",
+  "Tunelska zasteklitev",
 ];
 
-export const productFireplaces = fireplaceCatalog;
+export const powerRanges = [
+  { id: "all", label: { en: "All power ranges", sl: "Vse moci" }, min: 0, max: Infinity },
+  { id: "compact", label: { en: "Up to 8 kW", sl: "Do 8 kW" }, min: 0, max: 8 },
+  { id: "medium", label: { en: "8-10 kW", sl: "8-10 kW" }, min: 8, max: 10 },
+  { id: "large", label: { en: "10 kW and more", sl: "10 kW in vec" }, min: 10, max: Infinity },
+];
+
+const normalize = (value = "") => value.toString().toLowerCase();
+
+export const formatPriceRange = (product) => {
+  if (!product?.priceRange) {
+    return "Za svetovanje";
+  }
+
+  const formatter = new Intl.NumberFormat("sl-SI", {
+    currency: product.priceRange.currency,
+    maximumFractionDigits: 0,
+    style: "currency",
+  });
+
+  return `${formatter.format(product.priceRange.min)} - ${formatter.format(product.priceRange.max)}`;
+};
+
+export const filterFireplaces = (products, filters) => {
+  const query = normalize(filters.query);
+  const powerRange = powerRanges.find((range) => range.id === filters.powerRange) ?? powerRanges[0];
+
+  return products.filter((product) => {
+    if (filters.glazingType !== "all" && product.glazingType !== filters.glazingType) {
+      return false;
+    }
+
+    if (filters.powerRange !== "all") {
+      const power = product.powerKw;
+      if (!power || power < powerRange.min || power > powerRange.max) {
+        return false;
+      }
+    }
+
+    if (!query) {
+      return true;
+    }
+
+    return [product.name, product.openingSize, product.description, product.glazingType]
+      .filter(Boolean)
+      .some((value) => normalize(value).includes(query));
+  });
+};
+
+export const buildFeasibilityWarnings = ({ intake, product }) => {
+  const warnings = [];
+
+  if (!intake.hasChimney || intake.hasChimney === "unknown") {
+    warnings.push("Stanje dimnika mora preveriti svetovalec pred pripravo koncne ponudbe.");
+  }
+
+  if (intake.hasRecuperation === "yes") {
+    warnings.push("Pri hisah z rekuperacijo je treba preveriti zrakotesnost kurišča in dovod zraka.");
+  }
+
+  if (!intake.roomSize) {
+    warnings.push("Za boljso oceno moci manjka okvirna velikost prostora.");
+  }
+
+  if (product?.powerKw && intake.roomSize) {
+    const roomSize = Number(intake.roomSize);
+    if (roomSize > 65 && product.powerKw < 8) {
+      warnings.push("Izbran vlozek je lahko premajhne moci za navedeno velikost prostora.");
+    }
+  }
+
+  if (!product?.airIntake) {
+    warnings.push("Podatek o dovodu zraka ni zanesljivo zajet iz kataloga in zahteva preverjanje.");
+  }
+
+  if (!product?.chimney) {
+    warnings.push("Podatek o dimniku ni zanesljivo zajet iz kataloga in zahteva preverjanje.");
+  }
+
+  return warnings;
+};

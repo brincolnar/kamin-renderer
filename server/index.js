@@ -2,6 +2,7 @@ import "dotenv/config";
 import cors from "cors";
 import express from "express";
 import multer from "multer";
+import { mkdir, readFile, writeFile } from "fs/promises";
 import path from "path";
 import { fileURLToPath } from "url";
 
@@ -11,8 +12,12 @@ const port = process.env.PORT || 3001;
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const distPath = path.resolve(__dirname, "../dist");
+const dataPath = path.resolve(__dirname, "data");
+const leadsPath = path.join(dataPath, "leads.json");
+const rendersPath = path.join(dataPath, "renders");
 
 app.use(cors());
+app.use(express.json({ limit: "30mb" }));
 
 const toBlob = (file) =>
   new Blob([file.buffer], {
@@ -85,8 +90,69 @@ const handleError = (response, error) => {
   });
 };
 
+const readLeads = async () => {
+  try {
+    return JSON.parse(await readFile(leadsPath, "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      return [];
+    }
+
+    throw error;
+  }
+};
+
+const writeLeads = async (leads) => {
+  await mkdir(dataPath, { recursive: true });
+  await writeFile(leadsPath, `${JSON.stringify(leads, null, 2)}\n`);
+};
+
+const saveRenderDataUrl = async (dataUrl, leadId) => {
+  if (!dataUrl) {
+    return "";
+  }
+
+  const match = dataUrl.match(/^data:image\/png;base64,(.+)$/);
+  if (!match) {
+    const error = new Error("renderDataUrl must be a PNG data URL.");
+    error.status = 400;
+    throw error;
+  }
+
+  await mkdir(rendersPath, { recursive: true });
+  const filename = `${leadId}.png`;
+  await writeFile(path.join(rendersPath, filename), Buffer.from(match[1], "base64"));
+  return `/api/renders/${filename}`;
+};
+
+const validateLead = (body) => {
+  const contact = body?.brief?.contact;
+  const product = body?.brief?.product;
+
+  if (!contact?.name || !contact?.email || !contact?.phone) {
+    const error = new Error("Name, email, and phone are required before submitting.");
+    error.status = 400;
+    throw error;
+  }
+
+  if (!product?.id || !product?.name) {
+    const error = new Error("A selected fireplace insert is required.");
+    error.status = 400;
+    throw error;
+  }
+};
+
 app.get("/api/health", (_request, response) => {
   response.json({ ok: true });
+});
+
+app.get("/api/renders/:filename", (request, response) => {
+  if (!/^lead-\d+\.png$/.test(request.params.filename)) {
+    response.status(404).json({ error: "Render not found." });
+    return;
+  }
+
+  response.sendFile(path.join(rendersPath, request.params.filename));
 });
 
 app.post(
@@ -138,6 +204,7 @@ app.post(
     { name: "roomImage", maxCount: 1 },
     { name: "maskImage", maxCount: 1 },
     { name: "fireplaceReferenceImage", maxCount: 1 },
+    { name: "placementCompositeImage", maxCount: 1 },
   ]),
   async (request, response) => {
     try {
@@ -148,7 +215,9 @@ app.post(
       const roomImage = request.files?.roomImage?.[0];
       const maskImage = request.files?.maskImage?.[0];
       const fireplaceReferenceImage = request.files?.fireplaceReferenceImage?.[0];
+      const placementCompositeImage = request.files?.placementCompositeImage?.[0];
       const fireplacePrompt = request.body.fireplacePrompt;
+      const productName = request.body.productName || "selected Peči Keramika fireplace insert";
 
       if (!roomImage || !maskImage || !fireplacePrompt) {
         response.status(400).json({
@@ -159,11 +228,17 @@ app.post(
 
       const prompt = [
         fireplacePrompt.trim(),
+        `The selected product is ${productName}.`,
         "Edit the ROOM image by placing a realistic fireplace only in the transparent area of the MASK image.",
         "Keep everything outside the transparent masked area unchanged.",
+        placementCompositeImage
+          ? "Use the PLACEMENT image for the intended position, scale, and rough perspective."
+          : "Use the transparent mask for position and scale guidance.",
         fireplaceReferenceImage
-          ? "Use the REFERENCE image as style and design guidance for the fireplace."
+          ? "Use the REFERENCE image as strict product and glazing guidance for the fireplace insert."
           : "Choose a tasteful fireplace style that matches the room.",
+        "Keep the insert recognizable and do not invent a different glazing type.",
+        "This is a non-binding customer consultation visualization.",
         "Return one photorealistic final image.",
       ].join(" ");
 
@@ -172,6 +247,12 @@ app.post(
         images.push({
           file: fireplaceReferenceImage,
           filename: fireplaceReferenceImage.originalname || "fireplace-reference.png",
+        });
+      }
+      if (placementCompositeImage) {
+        images.push({
+          file: placementCompositeImage,
+          filename: placementCompositeImage.originalname || "placement-composite.png",
         });
       }
 
@@ -187,6 +268,32 @@ app.post(
     }
   },
 );
+
+app.post("/api/leads", async (request, response) => {
+  try {
+    validateLead(request.body);
+    const leadId = `lead-${Date.now()}`;
+    const renderUrl = await saveRenderDataUrl(request.body.renderDataUrl, leadId);
+    const leads = await readLeads();
+    const lead = {
+      id: leadId,
+      createdAt: new Date().toISOString(),
+      source: "peci-keramika-fireplace-configurator",
+      renderUrl,
+      brief: request.body.brief,
+      storagePolicy: {
+        generatedRenderStored: Boolean(renderUrl),
+        uploadedRoomPhotoStored: false,
+      },
+    };
+
+    leads.push(lead);
+    await writeLeads(leads);
+    response.json({ leadId, renderUrl });
+  } catch (error) {
+    handleError(response, error);
+  }
+});
 
 app.post(
   "/api/polish-3d-composite",

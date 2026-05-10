@@ -7,6 +7,7 @@
     "dev": "concurrently \"npm:dev:server\" \"npm:dev:client\"",
     "dev:client": "vite",
     "dev:server": "node --watch server/index.js",
+    "seed:catalog": "node scripts/seed-fireplace-catalog.mjs",
     "build": "vite build",
     "start": "node server/index.js"
   },
